@@ -49,6 +49,18 @@ INSERT INTO lab_sessions VALUES
  ('tok_member_hanako', 'member:100002', 'member', 100002),
  ('tok_staff_ops',     'staff:ops01',   'staff',  NULL);
 
--- 権限：アプリ接続ロールに全表・全操作を許している（必要な操作に絞っていない）
-GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO portal_app;
-GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO portal_app;
+-- 権限：アプリ接続ロールは必要な操作だけ（最小権限）
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO portal_app;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC;
+
+-- 会員表：読み取りだけ。パスワードのハッシュ値の列は読めない。更新・削除はできない
+GRANT SELECT (member_no, full_name, nickname, birth_date, gender, occupation,
+              email, phone, postal_code, address, point_card_no, member_status)
+    ON lab_members TO portal_app;
+-- セッション表：トークンの照合に必要な読み取りだけ
+GRANT SELECT ON lab_sessions TO portal_app;
+-- 監査表：追記だけ（読み取り・書き換え・削除はできない）
+GRANT INSERT ON access_audit_logs TO portal_app;
+GRANT USAGE ON SEQUENCE access_audit_logs_log_id_seq TO portal_app;
