@@ -50,6 +50,8 @@ INSERT INTO lab_sessions VALUES
  ('tok_staff_ops',     'staff:ops01',   'staff',  NULL);
 
 -- 権限：アプリ接続ロールは必要な操作だけ（最小権限）
+-- 全ロールに既定で付く一時表の作成権限も外す（接続の権限だけを残す）
+REVOKE TEMPORARY ON DATABASE member_portal FROM PUBLIC;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO portal_app;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;

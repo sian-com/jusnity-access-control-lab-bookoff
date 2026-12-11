@@ -1,4 +1,5 @@
 import os
+import re
 from typing import Optional
 
 import psycopg
@@ -20,6 +21,9 @@ MEMBER_SELF_COLUMNS = (
 EXPORT_COLUMNS = ("member_no", "full_name", "email", "phone", "member_status")
 
 NO_STORE = {"Cache-Control": "no-store"}
+
+# 会員番号の形式（半角数字1〜9桁）。形式が違う要求も 422 で素通りさせず、認証・認可の判断と記録を通す
+MEMBER_NO_RE = re.compile(r"[0-9]{1,9}")
 
 
 def get_conn():
@@ -76,18 +80,20 @@ def ready():
 
 
 @app.get("/api/members/{member_no}")
-def get_member(member_no: int, authorization: Optional[str] = Header(default=None)):
-    kind, target = "member_lookup", f"member:{member_no}"
+def get_member(member_no: str, authorization: Optional[str] = Header(default=None)):
+    # 番号は文字列で受ける（形式の誤りも 401/403 で返し、記録に残す）。記録には入力そのものを書かない
+    number = int(member_no) if MEMBER_NO_RE.fullmatch(member_no) else None
+    kind, target = "member_lookup", (f"member:{number}" if number is not None else "member:invalid_format")
     session = resolve_session(authorization)
     if session is None:
         return deny_unauthenticated(kind, target)
-    # オブジェクト単位の認可：会員本人の番号だけを許可する（運用担当などの他の役割も既定で拒否）
-    if session["role"] != "member" or session["member_no"] != member_no:
+    # オブジェクト単位の認可：会員本人の番号だけを許可する（運用担当などの他の役割・形式の誤りも既定で拒否）
+    if number is None or session["role"] != "member" or session["member_no"] != number:
         return deny_forbidden(session["actor_ref"], kind, target)
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             f"SELECT {', '.join(MEMBER_SELF_COLUMNS)} FROM lab_members WHERE member_no = %s",
-            (member_no,),
+            (number,),
         )
         row = cur.fetchone()
     if not row:

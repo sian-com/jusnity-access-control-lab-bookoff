@@ -24,11 +24,11 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    # ホストには公開しない（ゲートウェイからだけ届く）
+    # ホストへの公開ポートは無い。ゲートウェイとの間の内部専用ネットワークと、DB との間の内部専用ネットワークだけにつなぐ
     expose:
       - "8000"
     networks:
-      - frontend
+      - app_internal
       - backend
 
   gateway:
@@ -41,9 +41,14 @@ services:
       - "127.0.0.1:${LAB_PORT:-18900}:8080"
     networks:
       - frontend
+      - app_internal
 
 networks:
+  # ゲートウェイの公開ポート用（このネットワークにつなぐのはゲートウェイだけ）
   frontend:
-  # DB はインターネットにもホストにも出ない内部ネットワークだけに置く
+  # ゲートウェイ → api の内部専用ネットワーク（外部への通信の経路を持たない）
+  app_internal:
+    internal: true
+  # api → DB の内部専用ネットワーク（ゲートウェイはつながない）
   backend:
     internal: true

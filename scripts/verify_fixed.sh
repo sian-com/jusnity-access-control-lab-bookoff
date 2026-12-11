@@ -69,7 +69,7 @@ for tok, no, name in (("tok_member_taro", 100001, "山田 太郎"), ("tok_member
     if "no-store" not in (hdr.get("Cache-Control") or "").lower():
         sys.exit("FAIL: self lookup is missing Cache-Control: no-store")
 
-# 拒否：他人・退会者・存在しない番号・会員でない役割は同じ 403、未認証と無効トークンは 401
+# 拒否：他人・退会者・存在しない番号・形式の誤り・会員でない役割は同じ 403、未認証と無効トークンは 401
 cases = [
     ("tok_member_taro", 100002, 403, {"detail": "forbidden"}),
     ("tok_member_hanako", 100001, 403, {"detail": "forbidden"}),
@@ -78,6 +78,8 @@ cases = [
     ("tok_staff_ops", 100001, 403, {"detail": "forbidden"}),
     (None, 100001, 401, {"detail": "authentication_required"}),
     ("invalid_token_for_lab", 100001, 401, {"detail": "authentication_required"}),
+    ("tok_member_taro", "abc", 403, {"detail": "forbidden"}),
+    (None, "abc", 401, {"detail": "authentication_required"}),
 ]
 for tok, no, want, want_body in cases:
     st, _, body = get(f"/api/members/{no}", tok)
@@ -88,7 +90,7 @@ for tok, no, want, want_body in cases:
     leaked = [m for m in PII if m in body]
     if leaked:
         sys.exit(f"FAIL: {tok}->{no} denial body leaked {leaked}")
-print("PASS [1]: self lookups work without password hashes; 5 forbidden cases -> identical 403, 2 unauthenticated -> 401, no member data in denials.")
+print("PASS [1]: self lookups work without password hashes; 6 forbidden cases (incl. malformed number) -> identical 403, 3 unauthenticated -> 401, no member data in denials.")
 PY
 
 echo "=== [2] Layer 2: exposure scope (gateway allowlist, closed direct port, network isolation, non-root, DB least privilege) ==="
@@ -154,17 +156,59 @@ b = published.get("8080/tcp") or []
 if list(published) != ["8080/tcp"] or len(b) != 1 or b[0].get("HostIp") != "127.0.0.1" or b[0].get("HostPort") != port:
     sys.exit(f"FAIL: gateway must publish only 127.0.0.1:{port}->8080, got {gw_ports}")
 
+for label, cid in (("api", api_cid), ("db", db_cid), ("gateway", gw_cid)):
+    mode = inspect(cid, "{{json .HostConfig.NetworkMode}}")
+    if mode == "host" or str(mode).startswith("container:"):
+        sys.exit(f"FAIL: {label} uses network_mode={mode}")
+
+def internal(n):
+    return json.loads(subprocess.check_output(["docker", "network", "inspect", "-f", "{{json .Internal}}", n], text=True)) is True
+
 db_nets = list((inspect(db_cid, "{{json .NetworkSettings.Networks}}") or {}).keys())
+api_nets = list((inspect(api_cid, "{{json .NetworkSettings.Networks}}") or {}).keys())
 gw_nets = set((inspect(gw_cid, "{{json .NetworkSettings.Networks}}") or {}).keys())
-if not db_nets:
-    sys.exit("FAIL: db has no networks")
+if not db_nets or not api_nets:
+    sys.exit("FAIL: db or api has no networks")
 for n in db_nets:
-    internal = json.loads(subprocess.check_output(["docker", "network", "inspect", "-f", "{{json .Internal}}", n], text=True))
-    if internal is not True:
+    if not internal(n):
         sys.exit(f"FAIL: db network {n} is not internal")
     if n in gw_nets:
         sys.exit(f"FAIL: gateway shares db network {n}")
-print("PASS [2b]: only gateway publishes 127.0.0.1:%s; db sits on internal-only networks not shared with the gateway." % port)
+# api は内部専用ネットワークだけにつなぐ（外部への通信の経路を持たない。ゲートウェイとも内部専用ネットワークで結ぶ）
+for n in api_nets:
+    if not internal(n):
+        sys.exit(f"FAIL: api network {n} is not internal")
+if not (set(api_nets) & gw_nets):
+    sys.exit("FAIL: gateway and api share no network")
+print("PASS [2b]: only gateway publishes 127.0.0.1:%s; api and db sit only on internal networks; db network is not shared with the gateway." % port)
+PY
+
+# api から外部への通信が実際に出ないこと（宛先を2つ変えて試す。正の対照として DB には届くこと）
+docker compose exec -T api python3 - <<'PY'
+import errno, socket, sys
+
+def try_connect(host, port):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(3)
+    try:
+        s.connect((host, port))
+        return "connected"
+    except socket.timeout:
+        return "timeout"
+    except OSError as e:
+        return errno.errorcode.get(e.errno, str(e.errno))
+    finally:
+        s.close()
+
+ctrl = try_connect("db", 5432)
+if ctrl != "connected":
+    sys.exit(f"FAIL: positive control api -> db:5432 did not connect ({ctrl})")
+blocked = {"ENETUNREACH", "EHOSTUNREACH", "timeout"}
+for host, port in (("1.1.1.1", 443), ("8.8.8.8", 53)):
+    r = try_connect(host, port)
+    if r not in blocked:
+        sys.exit(f"FAIL: api -> {host}:{port} expected no route (ENETUNREACH/EHOSTUNREACH/timeout), got {r}")
+print("PASS [2b-egress]: api reaches db:5432 but cannot open connections to 1.1.1.1:443 or 8.8.8.8:53 (no outbound route).")
 PY
 
 pid1_uid="$(docker compose exec -T api python3 -c 'print([l.split()[1] for l in open("/proc/1/status").read().splitlines() if l.startswith("Uid:")][0])')"
@@ -184,6 +228,7 @@ denied = [
     ("escalate_session", "UPDATE lab_sessions SET role = 'staff' WHERE actor_ref = 'member:100001'"),
     ("insert_session", "INSERT INTO lab_sessions VALUES ('x', 'staff:x', 'staff', NULL)"),
     ("create_table", "CREATE TABLE lab_probe (x int)"),
+    ("create_temp_table", "CREATE TEMP TABLE lab_probe_tmp (x int)"),
 ]
 with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
     if conn.execute("SELECT usesuper FROM pg_user WHERE usename = current_user").fetchone()[0] is not False:
@@ -269,6 +314,8 @@ expected = [
     ("staff:ops01", L, "member:100001", "denied_forbidden", 0),
     ("anonymous", L, "member:100001", "denied_unauthenticated", 0),
     ("anonymous", L, "member:100001", "denied_unauthenticated", 0),
+    ("member:100001", L, "member:invalid_format", "denied_forbidden", 0),
+    ("anonymous", L, "member:invalid_format", "denied_unauthenticated", 0),
     ("member:100001", L, "member:100001", "allowed", 1),
     ("anonymous", E, "export:all", "denied_unauthenticated", 0),
     ("anonymous", E, "export:all", "denied_unauthenticated", 0),
