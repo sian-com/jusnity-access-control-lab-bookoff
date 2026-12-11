@@ -4,6 +4,10 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+if [[ ! -f docker-compose.yml ]]; then
+  echo "ERROR: run this script from the lab's scripts/ directory (docker-compose.yml not found in $(pwd))" >&2
+  exit 1
+fi
 PORT="${LAB_PORT:-18900}"
 DIRECT_PORT="${LAB_DIRECT_PORT:-18901}"
 BASE_URL="http://127.0.0.1:${PORT}"
