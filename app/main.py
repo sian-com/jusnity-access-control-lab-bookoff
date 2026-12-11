@@ -74,7 +74,7 @@ def deny_forbidden(actor_ref: str, kind: str, target: str) -> JSONResponse:
 @app.get("/ready")
 def ready():
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute("SELECT count(member_no) AS cnt FROM lab_members")
+        cur.execute("SELECT count(*) AS cnt FROM lab_members")
         cnt = cur.fetchone()["cnt"]
     return {"status": "ok", "service": SERVICE_ID, "variant": "hardened-solution", "members_seeded": cnt}
 

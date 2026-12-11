@@ -50,12 +50,9 @@ INSERT INTO lab_sessions VALUES
  ('tok_staff_ops',     'staff:ops01',   'staff',  NULL);
 
 -- 権限：アプリ接続ロールは必要な操作だけ（最小権限）
--- 全ロールに既定で付く一時表の作成権限も外す（接続の権限だけを残す）
+-- 全ロールに既定で付く一時表の作成権限も外す（接続の権限だけを残す）。
+-- public スキーマへの表の作成は、PostgreSQL 15 以降は既定で PUBLIC に許されていない（verify_fixed.sh で確認）
 REVOKE TEMPORARY ON DATABASE member_portal FROM PUBLIC;
-REVOKE ALL ON SCHEMA public FROM PUBLIC;
-GRANT USAGE ON SCHEMA public TO portal_app;
-REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;
-REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC;
 
 -- 会員表：読み取りだけ。パスワードのハッシュ値の列は読めない。更新・削除はできない
 GRANT SELECT (member_no, full_name, nickname, birth_date, gender, occupation,
@@ -63,6 +60,7 @@ GRANT SELECT (member_no, full_name, nickname, birth_date, gender, occupation,
     ON lab_members TO portal_app;
 -- セッション表：トークンの照合に必要な読み取りだけ
 GRANT SELECT ON lab_sessions TO portal_app;
--- 監査表：追記だけ（読み取り・書き換え・削除はできない）
-GRANT INSERT ON access_audit_logs TO portal_app;
+-- 監査表：記録内容の列への追記だけ（読み取り・書き換え・削除はできない）。
+-- log_id（連番）と logged_at（記録時刻）は既定値に任せ、アプリからは指定できないようにする
+GRANT INSERT (actor_ref, endpoint_kind, target_ref, decision, returned_count) ON access_audit_logs TO portal_app;
 GRANT USAGE ON SEQUENCE access_audit_logs_log_id_seq TO portal_app;

@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # solution（多層修正済み）で、4つの層がそれぞれ独立に効いていること・正常な利用が壊れていないことを確かめる。
-# どれか1つの層の修正を戻すと、その層の検査で止まる（終了コード 1）。
+# セキュリティ上の各修正を1か所ずつ戻すと、その層の検査で止まる（終了コード 1）。
 # 127.0.0.1 の手元のラボ以外には絶対に実行しないこと。
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+if [[ ! -f docker-compose.yml ]]; then
+  echo "ERROR: run this script from the lab's scripts/ directory (docker-compose.yml not found in $(pwd))" >&2
+  exit 1
+fi
 PORT="${LAB_PORT:-18900}"
 DIRECT_PORT="${LAB_DIRECT_PORT:-18901}"
 BASE_URL="http://127.0.0.1:${PORT}"
@@ -98,6 +102,7 @@ python3 - "$BASE_URL" <<'PY'
 import sys, urllib.error, urllib.request
 
 base = sys.argv[1]
+SERVER_HEADERS = set()
 def get(path, token=None):
     # urllib は '..' や '//' を正規化せずにそのまま送る（ゲートウェイの正規化を試すため）
     req = urllib.request.Request(base + path)
@@ -105,8 +110,10 @@ def get(path, token=None):
         req.add_header("Authorization", f"Bearer {token}")
     try:
         with urllib.request.urlopen(req, timeout=5) as r:
+            SERVER_HEADERS.add(r.headers.get("Server") or "")
             return r.status, r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
+        SERVER_HEADERS.add(e.headers.get("Server") or "")
         return e.code, e.read().decode("utf-8", "replace")
 
 # 運用担当の正しいトークンを付けても、公開ゲートウェイからは内部向け機能に届かない
@@ -121,7 +128,11 @@ for p in paths:
 st, _ = get("/api/members/100001", "tok_member_taro")
 if st != 200:
     sys.exit(f"FAIL: member route via gateway expected 200, got {st}")
-print("PASS [2a]: gateway blocks /internal/ (7 paths x 2 tokens incl. encoded/dot/slash variants) and still serves member routes.")
+# ゲートウェイは Server ヘッダーに版を出さない（server_tokens off）
+versioned = sorted(h for h in SERVER_HEADERS if "/" in h)
+if versioned:
+    sys.exit(f"FAIL: gateway discloses its version in the Server header: {versioned}")
+print("PASS [2a]: gateway blocks /internal/ (7 paths x 2 tokens incl. encoded/dot/slash variants), still serves member routes, and hides its version.")
 PY
 
 # 2a の正常系の1件（本人照会）は層4の監査で数える
@@ -341,6 +352,10 @@ with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
         ("audit_delete", "DELETE FROM access_audit_logs"),
         ("audit_truncate", "TRUNCATE access_audit_logs"),
         ("audit_select", "SELECT actor_ref FROM access_audit_logs LIMIT 1"),
+        ("audit_forge_log_id", "INSERT INTO access_audit_logs (log_id, actor_ref, endpoint_kind, target_ref, decision, returned_count)"
+                               " VALUES (9000000000, 'x', 'x', 'x', 'allowed', 0)"),
+        ("audit_forge_logged_at", "INSERT INTO access_audit_logs (logged_at, actor_ref, endpoint_kind, target_ref, decision, returned_count)"
+                                  " VALUES ('2000-01-01T00:00:00Z', 'x', 'x', 'x', 'allowed', 0)"),
     ):
         try:
             conn.execute("BEGIN READ WRITE")
@@ -354,7 +369,7 @@ with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
                 pass
             if exc.sqlstate != "42501":
                 sys.exit(f"FAIL: {label} failed with unexpected sqlstate={exc.sqlstate}")
-print("PASS [4b]: the app DB role can only append to access_audit_logs (update/delete/truncate/select denied with 42501).")
+print("PASS [4b]: the app DB role can only append to access_audit_logs (update/delete/truncate/select and forged log_id/logged_at denied with 42501).")
 PY
 
 echo "ALL FIXED VERIFICATION CHECKS PASSED"
